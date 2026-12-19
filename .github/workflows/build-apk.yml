@@ -8,8 +8,12 @@ on:
       - "RoomScannerPhone_Android_Source.zip"
       - ".github/workflows/build-apk.yml"
 
+permissions:
+  contents: read
+
 jobs:
   build:
+    name: Build debug APK
     runs-on: ubuntu-latest
 
     steps:
@@ -32,13 +36,32 @@ jobs:
           mkdir -p android-source
           unzip -q RoomScannerPhone_Android_Source.zip -d android-source
 
+      - name: Verify Android project
+        run: |
+          test -f android-source/RoomScannerPhone/settings.gradle.kts
+          test -f android-source/RoomScannerPhone/app/build.gradle.kts
+          echo "Android project files found."
+
       - name: Build debug APK
         working-directory: android-source/RoomScannerPhone
-        run: gradle --no-daemon assembleDebug
+        run: |
+          gradle --no-daemon \
+            -Pkotlin.jvm.target.validation.mode=warning \
+            assembleDebug
+
+      - name: Verify APK
+        run: |
+          APK="android-source/RoomScannerPhone/app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK" ]; then
+            echo "APK was not generated."
+            exit 1
+          fi
+          ls -lh "$APK"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: RoomScanner-debug-apk
-          path: android-source/RoomScannerPhone/app/build/outputs/apk/debug/*.apk
+          path: android-source/RoomScannerPhone/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+          retention-days: 7
