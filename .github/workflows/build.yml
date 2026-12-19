@@ -1,0 +1,276 @@
+name: Build RoomScanner APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create project files
+        run: |
+          mkdir -p app/src/main/java/com/roomscanner/app
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = 'RoomScanner'
+          include ':app'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+          }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2g
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+          }
+          android {
+              namespace 'com.roomscanner.app'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.roomscanner.app'
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.CAMERA" />
+              <uses-feature android:name="android.hardware.camera" android:required="false" />
+              <application
+                  android:label="Room Scanner"
+                  android:usesCleartextTraffic="true"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:screenOrientation="portrait"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/roomscanner/app/MainActivity.java <<'EOF'
+          package com.roomscanner.app;
+
+          import android.Manifest;
+          import android.app.Activity;
+          import android.content.SharedPreferences;
+          import android.content.pm.PackageManager;
+          import android.graphics.Color;
+          import android.net.http.SslError;
+          import android.os.Bundle;
+          import android.text.InputType;
+          import android.view.KeyEvent;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.view.inputmethod.EditorInfo;
+          import android.webkit.PermissionRequest;
+          import android.webkit.SslErrorHandler;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceError;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import android.widget.Button;
+          import android.widget.EditText;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+
+          public class MainActivity extends Activity {
+              private WebView web;
+              private EditText addr;
+              private TextView status;
+              private SharedPreferences prefs;
+              private String piHost = "";
+
+              private int dp(int v) {
+                  return (int) (v * getResources().getDisplayMetrics().density);
+              }
+
+              @Override
+              protected void onCreate(Bundle saved) {
+                  super.onCreate(saved);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  prefs = getSharedPreferences("rs", MODE_PRIVATE);
+
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setBackgroundColor(Color.parseColor("#0b1d1f"));
+                  root.setPadding(0, dp(30), 0, 0);
+
+                  LinearLayout bar = new LinearLayout(this);
+                  bar.setOrientation(LinearLayout.HORIZONTAL);
+                  bar.setPadding(dp(8), dp(4), dp(8), dp(4));
+
+                  addr = new EditText(this);
+                  addr.setHint("Pi IP, e.g. 192.168.1.203");
+                  addr.setHintTextColor(Color.parseColor("#6fa8a1"));
+                  addr.setTextColor(Color.parseColor("#bff5ec"));
+                  addr.setSingleLine(true);
+                  addr.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+                  addr.setImeOptions(EditorInfo.IME_ACTION_GO);
+                  addr.setText(prefs.getString("host", ""));
+                  bar.addView(addr, new LinearLayout.LayoutParams(0,
+                          LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+                  Button go = new Button(this);
+                  go.setText("GO");
+                  go.setOnClickListener(new View.OnClickListener() {
+                      public void onClick(View v) { go(); }
+                  });
+                  bar.addView(go, new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.WRAP_CONTENT,
+                          LinearLayout.LayoutParams.WRAP_CONTENT));
+                  addr.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+                      public boolean onEditorAction(TextView v, int id, KeyEvent e) {
+                          go();
+                          return true;
+                      }
+                  });
+                  root.addView(bar);
+
+                  status = new TextView(this);
+                  status.setTextColor(Color.parseColor("#f0c040"));
+                  status.setTextSize(12);
+                  status.setPadding(dp(10), 0, dp(10), dp(4));
+                  status.setText("Type the Pi address shown in the Thonny window, then tap GO.");
+                  root.addView(status);
+
+                  web = new WebView(this);
+                  root.addView(web, new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+                  setContentView(root);
+
+                  WebSettings s = web.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  s.setMediaPlaybackRequiresUserGesture(false);
+                  WebView.setWebContentsDebuggingEnabled(true);
+
+                  web.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public void onReceivedSslError(WebView v, SslErrorHandler h, SslError e) {
+                          String host = android.net.Uri.parse(e.getUrl()).getHost();
+                          if (host != null && host.equals(piHost)) {
+                              h.proceed();   // accept the Pi's self-made certificate
+                          } else {
+                              h.cancel();
+                          }
+                      }
+
+                      @Override
+                      public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
+                          if (r.isForMainFrame()) {
+                              status.setText("Cannot reach the Pi: " + e.getDescription()
+                                      + "\nIs the Thonny script running? Same Wi-Fi? Right IP?");
+                          }
+                      }
+
+                      @Override
+                      public void onPageFinished(WebView v, String url) {
+                          status.setText("Loaded: " + url);
+                      }
+                  });
+
+                  web.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public void onPermissionRequest(final PermissionRequest r) {
+                          runOnUiThread(new Runnable() {
+                              public void run() {
+                                  String h = r.getOrigin().getHost();
+                                  if (h != null && h.equals(piHost)) {
+                                      r.grant(r.getResources());
+                                  } else {
+                                      r.deny();
+                                  }
+                              }
+                          });
+                      }
+                  });
+
+                  if (checkSelfPermission(Manifest.permission.CAMERA)
+                          != PackageManager.PERMISSION_GRANTED) {
+                      requestPermissions(new String[]{Manifest.permission.CAMERA}, 1);
+                  }
+
+                  if (!prefs.getString("host", "").isEmpty()) {
+                      go();
+                  }
+              }
+
+              private void go() {
+                  String h = addr.getText().toString().trim();
+                  h = h.replace("https://", "").replace("http://", "");
+                  int slash = h.indexOf('/');
+                  if (slash >= 0) h = h.substring(0, slash);
+                  int colon = h.indexOf(':');
+                  if (colon >= 0) h = h.substring(0, colon);
+                  if (h.isEmpty()) {
+                      status.setText("Enter the Pi IP address first.");
+                      return;
+                  }
+                  piHost = h;
+                  prefs.edit().putString("host", h).apply();
+                  status.setText("Loading https://" + h + ":8443/scan ...");
+                  web.loadUrl("https://" + h + ":8443/scan");
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (web.canGoBack()) web.goBack();
+                  else super.onBackPressed();
+              }
+          }
+          EOF
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build APK
+        run: gradle --no-daemon assembleDebug
+
+      - name: Verify APK
+        run: ls -la app/build/outputs/apk/debug/
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: RoomScanner-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
