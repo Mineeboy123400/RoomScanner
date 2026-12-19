@@ -13,14 +13,14 @@ permissions:
 
 jobs:
   build:
-    name: Build debug APK
+    name: Build RoomScanner APK
     runs-on: ubuntu-latest
 
     steps:
-      - name: Check out repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Java 17
+      - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -31,37 +31,27 @@ jobs:
         with:
           gradle-version: "8.10.2"
 
-      - name: Extract Android project
+      - name: Extract Android source
         run: |
           mkdir -p android-source
-          unzip -q RoomScannerPhone_Android_Source.zip -d android-source
+          unzip -o RoomScannerPhone_Android_Source.zip -d android-source
 
-      - name: Verify Android project
+      - name: Verify source files
         run: |
-          test -f android-source/RoomScannerPhone/settings.gradle.kts
-          test -f android-source/RoomScannerPhone/app/build.gradle.kts
-          echo "Android project files found."
+          find android-source -name "build.gradle.kts"
+          test -f android-source/RoomScannerPhone/app/src/main/AndroidManifest.xml
 
-      - name: Build debug APK
+      - name: Build APK
         working-directory: android-source/RoomScannerPhone
-        run: |
-          gradle --no-daemon \
-            -Pkotlin.jvm.target.validation.mode=warning \
-            assembleDebug
+        run: gradle --no-daemon assembleDebug
 
       - name: Verify APK
         run: |
-          APK="android-source/RoomScannerPhone/app/build/outputs/apk/debug/app-debug.apk"
-          if [ ! -f "$APK" ]; then
-            echo "APK was not generated."
-            exit 1
-          fi
-          ls -lh "$APK"
+          test -f android-source/RoomScannerPhone/app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: RoomScanner-debug-apk
           path: android-source/RoomScannerPhone/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
           retention-days: 7
