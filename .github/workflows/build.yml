@@ -1,23 +1,23 @@
 
-name: RoomScanner APK Builder
+name: Build RoomScanner APK
 
 on:
   workflow_dispatch:
   push:
+    branches: ["**"]
 
 permissions:
   contents: read
 
 jobs:
   build:
-    name: Build Android APK
     runs-on: ubuntu-latest
 
     steps:
-      - name: Get repository
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install Java 17
+      - name: Install Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -28,43 +28,666 @@ jobs:
         with:
           gradle-version: "8.9"
 
-      - name: Check Android source
+      - name: Generate complete Android project
         shell: bash
         run: |
-          if [ ! -d "RoomScannerPhone" ]; then
-            echo "::error::RoomScannerPhone folder is missing."
-            exit 1
-          fi
+          mkdir -p RoomScannerPhone/app/src/main/java/com/roomscanner/phone
+          mkdir -p RoomScannerPhone/app/src/main/res/values
 
-          if [ ! -f "RoomScannerPhone/app/build.gradle" ]; then
-            echo "::error::Android app build.gradle is missing."
-            exit 1
-          fi
+          cat > RoomScannerPhone/settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "RoomScannerPhone"
+          include(":app")
+          EOF
 
-          if [ ! -f "RoomScannerPhone/app/src/main/java/com/roomscanner/phone/MainActivity.kt" ]; then
-            echo "::error::MainActivity.kt is missing."
-            exit 1
-          fi
+          cat > RoomScannerPhone/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+              id 'org.jetbrains.kotlin.android' version '2.0.21' apply false
+          }
+          EOF
+
+          cat > RoomScannerPhone/gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          EOF
+
+          cat > RoomScannerPhone/app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+
+          android {
+              namespace 'com.roomscanner.phone'
+              compileSdk 35
+
+              defaultConfig {
+                  applicationId 'com.roomscanner.phone'
+                  minSdk 26
+                  targetSdk 35
+                  versionCode 6
+                  versionName '2.1'
+              }
+          }
+
+          dependencies {
+              implementation 'com.google.ar:core:1.50.0'
+          }
+          EOF
+
+          cat > RoomScannerPhone/app/src/main/res/values/styles.xml <<'EOF'
+          <resources>
+              <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+                  <item name="android:fontFamily">sans</item>
+                  <item name="android:colorAccent">#35E879</item>
+                  <item name="android:statusBarColor">#101510</item>
+                  <item name="android:navigationBarColor">#101510</item>
+                  <item name="android:windowLightStatusBar">false</item>
+              </style>
+          </resources>
+          EOF
+
+          cat > RoomScannerPhone/app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.CAMERA"/>
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+              <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+              <uses-feature android:name="android.hardware.camera" android:required="true"/>
+
+              <application
+                  android:theme="@style/AppTheme"
+                  android:label="Room Scanner"
+                  android:usesCleartextTraffic="true">
+
+                  <meta-data
+                      android:name="com.google.ar.core"
+                      android:value="optional"/>
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:screenOrientation="portrait"
+                      android:configChanges="orientation|screenSize"
+                      android:exported="true">
+
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > RoomScannerPhone/app/src/main/java/com/roomscanner/phone/MainActivity.kt <<'EOF'
+          package com.roomscanner.phone
+
+          import android.Manifest
+          import android.app.Activity
+          import android.content.pm.PackageManager
+          import android.graphics.Color
+          import android.hardware.Sensor
+          import android.hardware.SensorEvent
+          import android.hardware.SensorEventListener
+          import android.hardware.SensorManager
+          import android.location.Location
+          import android.location.LocationListener
+          import android.location.LocationManager
+          import android.opengl.GLES11Ext
+          import android.opengl.GLES20
+          import android.opengl.GLSurfaceView
+          import android.os.Bundle
+          import android.view.Gravity
+          import android.widget.*
+          import com.google.ar.core.*
+          import com.google.ar.core.exceptions.*
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import java.nio.ByteBuffer
+          import java.nio.ByteOrder
+          import java.util.concurrent.Executors
+          import javax.microedition.khronos.egl.EGLConfig
+          import javax.microedition.khronos.opengles.GL10
+          import kotlin.math.max
+
+          class MainActivity : Activity(), SensorEventListener {
+              private lateinit var gl: GLSurfaceView
+              private lateinit var status: TextView
+              private lateinit var pointsLabel: TextView
+              private lateinit var motionLabel: TextView
+              private lateinit var piAddress: EditText
+              private lateinit var renderer: ScannerRenderer
+
+              private var session: Session? = null
+              private lateinit var sensors: SensorManager
+              private lateinit var locations: LocationManager
+
+              private val network = Executors.newSingleThreadExecutor()
+              private val points = ArrayList<FloatArray>()
+
+              @Volatile private var scanning = false
+              @Volatile private var paused = false
+              @Volatile private var capture = false
+
+              private var ax = 0f
+              private var ay = 0f
+              private var az = 0f
+              private var gx = 0f
+              private var gy = 0f
+              private var gz = 0f
+              private var latitude = 0.0
+              private var longitude = 0.0
+              private var lastSample = 0L
+              private var lastSend = 0L
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  sensors = getSystemService(SENSOR_SERVICE) as SensorManager
+                  locations = getSystemService(LOCATION_SERVICE) as LocationManager
+                  buildUI()
+                  if (checkSelfPermission(Manifest.permission.CAMERA) ==
+                      PackageManager.PERMISSION_GRANTED) {
+                      setupAR()
+                  } else {
+                      requestPermissions(
+                          arrayOf(Manifest.permission.CAMERA,
+                              Manifest.permission.ACCESS_FINE_LOCATION), 10)
+                  }
+              }
+
+              private fun buildUI() {
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(10, 6, 10, 6)
+                      setBackgroundColor(Color.rgb(12, 18, 15))
+                  }
+
+                  root.addView(TextView(this).apply {
+                      text = "ROOM SCANNER"
+                      textSize = 21f
+                      gravity = Gravity.CENTER
+                      setTextColor(Color.rgb(53, 232, 121))
+                  })
+
+                  gl = GLSurfaceView(this)
+                  gl.setEGLContextClientVersion(2)
+                  renderer = ScannerRenderer()
+                  gl.setRenderer(renderer)
+                  gl.renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                  root.addView(gl, LinearLayout.LayoutParams(-1, 0, 1f))
+
+                  status = TextView(this).apply {
+                      text = "Starting camera..."
+                      setTextColor(Color.WHITE)
+                      textSize = 13f
+                  }
+                  root.addView(status)
+
+                  pointsLabel = TextView(this).apply {
+                      text = "3D points: 0"
+                      setTextColor(Color.rgb(53, 232, 121))
+                      textSize = 15f
+                  }
+                  root.addView(pointsLabel)
+
+                  motionLabel = TextView(this).apply {
+                      text = "Motion sensors waiting"
+                      setTextColor(Color.LTGRAY)
+                      textSize = 11f
+                  }
+                  root.addView(motionLabel)
+
+                  piAddress = EditText(this).apply {
+                      setSingleLine(true)
+                      setText("http://192.168.1.100:8091/scan")
+                      setTextColor(Color.WHITE)
+                      textSize = 13f
+                      hint = "Raspberry Pi address"
+                  }
+                  root.addView(piAddress)
+
+                  val controls = LinearLayout(this)
+                  fun button(parent: LinearLayout, name: String,
+                             action: () -> Unit) {
+                      parent.addView(Button(this).apply {
+                          text = name
+                          textSize = 10f
+                          isAllCaps = false
+                          setOnClickListener { action() }
+                      }, LinearLayout.LayoutParams(0, 52, 1f))
+                  }
+
+                  button(controls, "START") { startScan() }
+                  button(controls, "PAUSE") {
+                      paused = true
+                      status.text = "Paused"
+                  }
+                  button(controls, "RESUME") {
+                      paused = false
+                      status.text = "Scanning"
+                  }
+                  button(controls, "CAPTURE") {
+                      capture = true
+                  }
+                  root.addView(controls)
+
+                  val controls2 = LinearLayout(this)
+                  button(controls2, "STOP") {
+                      scanning = false
+                      paused = false
+                      status.text = "Scan stopped"
+                      sendData(true)
+                  }
+                  button(controls2, "SEND TO PI") { sendData(true) }
+                  button(controls2, "CLEAR") {
+                      synchronized(points) { points.clear() }
+                      updateCount()
+                  }
+                  root.addView(controls2)
+
+                  setContentView(root)
+              }
+
+              private fun setupAR() {
+                  try {
+                      if (!ArCoreApk.getInstance().checkAvailability(this).isSupported) {
+                          status.text = "ARCore is not supported on this phone."
+                          return
+                      }
+                      val s = Session(this)
+                      val config = Config(s)
+                      config.focusMode = Config.FocusMode.AUTO
+                      config.depthMode =
+                          if (s.isDepthModeSupported(Config.DepthMode.AUTOMATIC))
+                              Config.DepthMode.AUTOMATIC
+                          else Config.DepthMode.DISABLED
+                      s.configure(config)
+                      session = s
+                      renderer.arSession = s
+                      status.text = if (config.depthMode == Config.DepthMode.AUTOMATIC)
+                          "Depth scanning ready"
+                      else "ARCore ready; this phone has no Depth API support"
+                  } catch (e: Exception) {
+                      status.text = "AR setup failed: ${e.message}"
+                  }
+              }
+
+              private fun startScan() {
+                  if (session == null) setupAR()
+                  if (session == null) return
+                  scanning = true
+                  paused = false
+                  status.text = "Scanning. Move slowly around the room."
+                  sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
+                      sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
+                  }
+                  sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE)?.let {
+                      sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
+                  }
+                  if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) ==
+                      PackageManager.PERMISSION_GRANTED) {
+                      try {
+                          locations.requestLocationUpdates(
+                              LocationManager.GPS_PROVIDER, 2000L, 1f,
+                              object : LocationListener {
+                                  override fun onLocationChanged(location: Location) {
+                                      latitude = location.latitude
+                                      longitude = location.longitude
+                                  }
+                                  override fun onProviderEnabled(provider: String) {}
+                                  override fun onProviderDisabled(provider: String) {}
+                                  @Deprecated("Deprecated")
+                                  override fun onStatusChanged(
+                                      provider: String?, status: Int, extras: Bundle?) {}
+                              })
+                      } catch (_: Exception) {}
+                  }
+              }
+
+              override fun onSensorChanged(event: SensorEvent) {
+                  when (event.sensor.type) {
+                      Sensor.TYPE_ACCELEROMETER -> {
+                          ax = event.values[0]; ay = event.values[1]; az = event.values[2]
+                      }
+                      Sensor.TYPE_GYROSCOPE -> {
+                          gx = event.values[0]; gy = event.values[1]; gz = event.values[2]
+                      }
+                  }
+                  motionLabel.text = String.format(
+                      "Accel %.1f %.1f %.1f | Gyro %.2f %.2f %.2f",
+                      ax, ay, az, gx, gy, gz)
+              }
+
+              override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+
+              private fun rotate(x: Float, y: Float, z: Float,
+                                 q: FloatArray): FloatArray {
+                  val qx=q[0]; val qy=q[1]; val qz=q[2]; val qw=q[3]
+                  val ix=qw*x + qy*z - qz*y
+                  val iy=qw*y + qz*x - qx*z
+                  val iz=qw*z + qx*y - qy*x
+                  val iw= -qx*x - qy*y - qz*z
+                  return floatArrayOf(
+                      ix*qw + iw*-qx + iy*-qz - iz*-qy,
+                      iy*qw + iw*-qy + iz*-qx - ix*-qz,
+                      iz*qw + iw*-qz + ix*-qy - iy*-qx)
+              }
+
+              private fun sample(frame: Frame) {
+                  if (!scanning || paused) return
+                  val now = System.currentTimeMillis()
+                  val manual = capture
+                  if (!manual && now - lastSample < 350) return
+                  lastSample = now
+                  capture = false
+
+                  try {
+                      val image = frame.acquireDepthImage16Bits()
+                      image.use {
+                          val plane = it.planes[0]
+                          val buffer = plane.buffer.order(ByteOrder.LITTLE_ENDIAN)
+                          val w = it.width
+                          val h = it.height
+                          val pose = frame.camera.pose
+                          val t = pose.translation
+                          val q = pose.rotationQuaternion
+                          val step = max(2, max(w / 32, h / 24))
+                          val added = ArrayList<FloatArray>()
+
+                          var y = step / 2
+                          while (y < h) {
+                              var x = step / 2
+                              while (x < w) {
+                                  val index = y * plane.rowStride + x * plane.pixelStride
+                                  if (index + 1 < buffer.limit()) {
+                                      val mm = buffer.getShort(index).toInt() and 65535
+                                      if (mm in 180..7000) {
+                                          val depth = mm / 1000f
+                                          val nx = (x - w / 2f) / w.toFloat() * 1.15f
+                                          val ny = -(y - h / 2f) / h.toFloat() * 1.15f
+                                          val p = rotate(nx * depth, ny * depth,
+                                              -depth, q)
+                                          added.add(floatArrayOf(
+                                              p[0] + t[0], p[1] + t[1],
+                                              p[2] + t[2], mm.toFloat()))
+                                      }
+                                  }
+                                  x += step
+                              }
+                              y += step
+                          }
+
+                          synchronized(points) {
+                              for (p in added) {
+                                  if (points.size >= 15000) break
+                                  points.add(p)
+                              }
+                          }
+                      }
+                      updateCount()
+                      if (now - lastSend > 1500) {
+                          lastSend = now
+                          sendData(false)
+                      }
+                  } catch (_: NotYetAvailableException) {
+                  } catch (e: Exception) {
+                      runOnUiThread { status.text = "Depth error: ${e.message}" }
+                  }
+              }
+
+              private fun updateCount() {
+                  runOnUiThread {
+                      val n = synchronized(points) { points.size }
+                      pointsLabel.text = "3D points: $n"
+                  }
+              }
+
+              private fun sendData(finalSend: Boolean) {
+                  val endpoint = piAddress.text.toString().trim()
+                  if (!endpoint.startsWith("http://") &&
+                      !endpoint.startsWith("https://")) {
+                      status.text = "Enter a valid Pi address."
+                      return
+                  }
+
+                  val snapshot = synchronized(points) {
+                      points.takeLast(if (finalSend) 1800 else 350)
+                          .map { it.clone() }
+                  }
+                  val total = synchronized(points) { points.size }
+
+                  val json = buildString {
+                      append("{")
+                      append("\"type\":\"room_scan\",")
+                      append("\"device\":\"android_arcore_depth\",")
+                      append("\"scanning\":$scanning,")
+                      append("\"latitude\":$latitude,")
+                      append("\"longitude\":$longitude,")
+                      append("\"accelerometer\":[$ax,$ay,$az],")
+                      append("\"gyroscope\":[$gx,$gy,$gz],")
+                      append("\"point_count\":$total,")
+                      append("\"points\":[")
+                      snapshot.forEachIndexed { i, p ->
+                          if (i > 0) append(",")
+                          append("[${p[0]},${p[1]},${p[2]},${p[3]}]")
+                      }
+                      append("]}")
+                  }
+
+                  network.execute {
+                      try {
+                          val c = URL(endpoint).openConnection() as HttpURLConnection
+                          c.requestMethod = "POST"
+                          c.connectTimeout = 5000
+                          c.readTimeout = 5000
+                          c.doOutput = true
+                          c.setRequestProperty("Content-Type", "application/json")
+                          c.outputStream.use {
+                              it.write(json.toByteArray(Charsets.UTF_8))
+                          }
+                          val code = c.responseCode
+                          c.disconnect()
+                          runOnUiThread {
+                              status.text = "Pi response: HTTP $code; ${snapshot.size} points sent"
+                          }
+                      } catch (e: Exception) {
+                          runOnUiThread {
+                              status.text = "Pi connection failed: ${e.message}"
+                          }
+                      }
+                  }
+              }
+
+              inner class ScannerRenderer : GLSurfaceView.Renderer {
+                  var arSession: Session? = null
+                  private var texture = 0
+                  private var program = 0
+
+                  private val vertices = floatArrayOf(
+                      -1f,-1f, 1f,-1f, -1f,1f, 1f,1f)
+                  private val uv = floatArrayOf(
+                      0f,1f, 1f,1f, 0f,0f, 1f,0f)
+
+                  override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+                      GLES20.glClearColor(0f,0f,0f,1f)
+                      val ids = IntArray(1)
+                      GLES20.glGenTextures(1, ids, 0)
+                      texture = ids[0]
+                      GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texture)
+                      GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+                          GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+                      GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+                          GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+
+                      val vertex = """
+                          attribute vec2 aPosition;
+                          attribute vec2 aTexCoord;
+                          varying vec2 vTexCoord;
+                          void main() {
+                              gl_Position = vec4(aPosition, 0.0, 1.0);
+                              vTexCoord = aTexCoord;
+                          }
+                      """.trimIndent()
+
+                      val fragment = """
+                          #extension GL_OES_EGL_image_external : require
+                          precision mediump float;
+                          uniform samplerExternalOES cameraTexture;
+                          varying vec2 vTexCoord;
+                          void main() {
+                              gl_FragColor = texture2D(cameraTexture, vTexCoord);
+                          }
+                      """.trimIndent()
+
+                      program = makeProgram(vertex, fragment)
+                      arSession?.setCameraTextureNames(intArrayOf(texture))
+                  }
+
+                  override fun onSurfaceChanged(gl: GL10?, w: Int, h: Int) {
+                      GLES20.glViewport(0, 0, w, h)
+                  }
+
+                  override fun onDrawFrame(gl: GL10?) {
+                      GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+                      val s = arSession ?: return
+                      try {
+                          val frame = s.update()
+                          GLES20.glUseProgram(program)
+
+                          val vb = ByteBuffer.allocateDirect(vertices.size * 4)
+                              .order(ByteOrder.nativeOrder()).asFloatBuffer()
+                          vb.put(vertices).position(0)
+                          val tb = ByteBuffer.allocateDirect(uv.size * 4)
+                              .order(ByteOrder.nativeOrder()).asFloatBuffer()
+                          tb.put(uv).position(0)
+
+                          val p = GLES20.glGetAttribLocation(program, "aPosition")
+                          val t = GLES20.glGetAttribLocation(program, "aTexCoord")
+                          GLES20.glEnableVertexAttribArray(p)
+                          GLES20.glVertexAttribPointer(p, 2, GLES20.GL_FLOAT,
+                              false, 0, vb)
+                          GLES20.glEnableVertexAttribArray(t)
+                          GLES20.glVertexAttribPointer(t, 2, GLES20.GL_FLOAT,
+                              false, 0, tb)
+
+                          GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                          GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texture)
+                          GLES20.glUniform1i(
+                              GLES20.glGetUniformLocation(program, "cameraTexture"), 0)
+                          GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                          GLES20.glDisableVertexAttribArray(p)
+                          GLES20.glDisableVertexAttribArray(t)
+
+                          if (scanning && !paused) sample(frame)
+                          if (capture) sample(frame)
+                      } catch (e: Exception) {
+                          runOnUiThread {
+                              status.text = "Camera error: ${e.message}"
+                          }
+                      }
+                  }
+
+                  private fun makeProgram(v: String, f: String): Int {
+                      fun shader(type: Int, source: String): Int {
+                          val id = GLES20.glCreateShader(type)
+                          GLES20.glShaderSource(id, source)
+                          GLES20.glCompileShader(id)
+                          val result = IntArray(1)
+                          GLES20.glGetShaderiv(id, GLES20.GL_COMPILE_STATUS, result, 0)
+                          if (result[0] == 0) {
+                              throw IllegalStateException(GLES20.glGetShaderInfoLog(id))
+                          }
+                          return id
+                      }
+                      val vs = shader(GLES20.GL_VERTEX_SHADER, v)
+                      val fs = shader(GLES20.GL_FRAGMENT_SHADER, f)
+                      val id = GLES20.glCreateProgram()
+                      GLES20.glAttachShader(id, vs)
+                      GLES20.glAttachShader(id, fs)
+                      GLES20.glLinkProgram(id)
+                      val result = IntArray(1)
+                      GLES20.glGetProgramiv(id, GLES20.GL_LINK_STATUS, result, 0)
+                      if (result[0] == 0) {
+                          throw IllegalStateException(GLES20.glGetProgramInfoLog(id))
+                      }
+                      return id
+                  }
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  gl.onResume()
+                  try {
+                      session?.resume()
+                  } catch (e: Exception) {
+                      status.text = "AR resume failed: ${e.message}"
+                  }
+              }
+
+              override fun onPause() {
+                  super.onPause()
+                  gl.onPause()
+                  try { session?.pause() } catch (_: Exception) {}
+                  sensors.unregisterListener(this)
+              }
+
+              override fun onDestroy() {
+                  try { locations.removeUpdates(locationListener) } catch (_: Exception) {}
+                  session?.close()
+                  network.shutdown()
+                  super.onDestroy()
+              }
+
+              private val locationListener = object : LocationListener {
+                  override fun onLocationChanged(location: Location) {
+                      latitude = location.latitude
+                      longitude = location.longitude
+                  }
+                  override fun onProviderEnabled(provider: String) {}
+                  override fun onProviderDisabled(provider: String) {}
+                  @Deprecated("Deprecated")
+                  override fun onStatusChanged(
+                      provider: String?, status: Int, extras: Bundle?) {}
+              }
+
+              override fun onRequestPermissionsResult(
+                  requestCode: Int, permissions: Array<out String>,
+                  grantResults: IntArray) {
+                  super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+                  if (requestCode == 10 && grantResults.isNotEmpty() &&
+                      grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                      setupAR()
+                  } else {
+                      status.text = "Camera permission is required."
+                  }
+              }
+          }
+          EOF
 
       - name: Build APK
+        run: gradle --no-daemon -p RoomScannerPhone clean assembleDebug
+
+      - name: Verify APK
         run: |
-          gradle --no-daemon \
-            -p RoomScannerPhone \
-            clean assembleDebug
+          test -f RoomScannerPhone/app/build/outputs/apk/debug/app-debug.apk
+          ls -lh RoomScannerPhone/app/build/outputs/apk/debug/app-debug.apk
 
-      - name: Verify APK exists
-        shell: bash
-        run: |
-          APK="RoomScannerPhone/app/build/outputs/apk/debug/app-debug.apk"
-
-          if [ ! -f "$APK" ]; then
-            echo "::error::APK was not generated."
-            exit 1
-          fi
-
-          ls -lh "$APK"
-
-      - name: Publish downloadable APK
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: RoomScanner-Android-APK
