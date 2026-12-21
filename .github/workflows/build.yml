@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Get repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up Java
@@ -28,18 +28,16 @@ jobs:
         shell: bash
         run: |
           SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          echo "Android SDK: $SDK_ROOT"
-
           SDKMANAGER="$(find "$SDK_ROOT" -type f -name sdkmanager | head -n 1)"
 
           if [ -z "$SDKMANAGER" ]; then
-            echo "ERROR: Android SDK manager not found."
+            echo "Android SDK manager not found"
             exit 1
           fi
 
           yes | "$SDKMANAGER" --licenses || true
 
-          "$SDKMANAGER" --install \
+          "$SDKMANAGER" \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
@@ -102,8 +100,8 @@ jobs:
                   applicationId 'com.roomscanner.app'
                   minSdk 24
                   targetSdk 35
-                  versionCode 2
-                  versionName '2.0'
+                  versionCode 3
+                  versionName '3.0'
               }
 
               compileOptions {
@@ -122,9 +120,9 @@ jobs:
               <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
                   <item name="android:fontFamily">sans</item>
                   <item name="android:colorAccent">#65F5B5</item>
-                  <item name="android:windowLightStatusBar">false</item>
                   <item name="android:statusBarColor">#071411</item>
                   <item name="android:navigationBarColor">#071411</item>
+                  <item name="android:windowLightStatusBar">false</item>
               </style>
           </resources>
           EOF
@@ -202,8 +200,10 @@ jobs:
 
           import org.json.JSONArray;
           import org.json.JSONObject;
+          import org.json.JSONException;
 
-          public class MainActivity extends Activity implements GLSurfaceView.Renderer {
+          public class MainActivity extends Activity
+                  implements GLSurfaceView.Renderer {
 
               private GLSurfaceView glView;
               private Session session;
@@ -218,19 +218,27 @@ jobs:
               private volatile boolean cornerOnce = false;
               private volatile boolean ceilingMode = false;
 
-              private final AtomicBoolean sending = new AtomicBoolean(false);
-              private final ExecutorService network =
-                  Executors.newSingleThreadExecutor();
+              private final AtomicBoolean sending =
+                      new AtomicBoolean(false);
 
-              private final List<float[]> accumulated = new ArrayList<>();
-              private final List<float[]> cornerReferences = new ArrayList<>();
+              private final ExecutorService network =
+                      Executors.newSingleThreadExecutor();
+
+              private final List<float[]> accumulated =
+                      new ArrayList<>();
+
+              private final List<float[]> cornerReferences =
+                      new ArrayList<>();
 
               private long lastSend = 0;
               private long frameCount = 0;
               private int totalPoints = 0;
 
-              private static final int GREEN = Color.rgb(90, 255, 180);
-              private static final int BG = Color.rgb(7, 20, 17);
+              private static final int GREEN =
+                      Color.rgb(90, 255, 180);
+
+              private static final int BG =
+                      Color.rgb(7, 20, 17);
 
               private int dp(float value) {
                   return (int)(value *
@@ -299,7 +307,8 @@ jobs:
 
                   addButton(row1, "START", v -> startScan());
                   addButton(row1, "PAUSE", v -> pauseScan());
-                  addButton(row1, "CAPTURE", v -> captureOnce = true);
+                  addButton(row1, "CAPTURE",
+                      v -> captureOnce = true);
                   root.addView(row1);
 
                   LinearLayout row2 = new LinearLayout(this);
@@ -331,13 +340,13 @@ jobs:
                   String label,
                   android.view.View.OnClickListener listener) {
 
-                  Button b = new Button(this);
-                  b.setText(label);
-                  b.setTextSize(10);
-                  b.setTextColor(GREEN);
-                  b.setOnClickListener(listener);
+                  Button button = new Button(this);
+                  button.setText(label);
+                  button.setTextSize(10);
+                  button.setTextColor(GREEN);
+                  button.setOnClickListener(listener);
 
-                  row.addView(b,
+                  row.addView(button,
                       new LinearLayout.LayoutParams(0, dp(48), 1f));
               }
 
@@ -360,7 +369,6 @@ jobs:
 
               private void stopScan() {
                   scanning = false;
-                  captureOnce = true;
                   sendAccumulated(true);
                   status.setText("STOPPED - sending final scan");
               }
@@ -388,9 +396,12 @@ jobs:
               private void initializeAR() {
                   try {
                       ArCoreApk.InstallStatus install =
-                          ArCoreApk.getInstance().requestInstall(this, true);
+                          ArCoreApk.getInstance().requestInstall(
+                              this, true);
 
-                      if (install == ArCoreApk.InstallStatus.INSTALL_REQUESTED) {
+                      if (install ==
+                          ArCoreApk.InstallStatus.INSTALL_REQUESTED) {
+
                           status.setText(
                               "Install Google Play Services for AR, then reopen.");
                           return;
@@ -405,12 +416,14 @@ jobs:
 
                           status.setText(
                               "ARCore depth is not supported on this device.");
+
                           session.close();
                           session = null;
                           return;
                       }
 
-                      config.setDepthMode(Config.DepthMode.AUTOMATIC);
+                      config.setDepthMode(
+                          Config.DepthMode.AUTOMATIC);
 
                       config.setPlaneFindingMode(
                           Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL);
@@ -459,11 +472,6 @@ jobs:
               public void onSurfaceCreated(GL10 gl, EGLConfig config) {
                   GLES20.glClearColor(0f, 0f, 0f, 1f);
                   renderer.create();
-
-                  if (session != null) {
-                      session.setCameraTextureNames(
-                          new int[]{renderer.textureId});
-                  }
               }
 
               @Override
@@ -482,8 +490,10 @@ jobs:
                   if (session == null) return;
 
                   try {
-                      session.setCameraTextureNames(
-                          new int[]{renderer.textureId});
+                      if (renderer.textureId > 0) {
+                          session.setCameraTextureNames(
+                              new int[]{renderer.textureId});
+                      }
 
                       Frame frame = session.update();
                       renderer.draw(frame);
@@ -510,9 +520,13 @@ jobs:
 
                           synchronized (cornerReferences) {
                               cornerReferences.add(new float[]{
-                                  translation[0], translation[1],
-                                  translation[2], rotation[0],
-                                  rotation[1], rotation[2], rotation[3]
+                                  translation[0],
+                                  translation[1],
+                                  translation[2],
+                                  rotation[0],
+                                  rotation[1],
+                                  rotation[2],
+                                  rotation[3]
                               });
                           }
 
@@ -649,7 +663,9 @@ jobs:
                           }
                       }
 
-                  } catch (Exception ignored) {
+                  } catch (Exception e) {
+                      android.util.Log.e(
+                          "RoomScanner", "Depth capture failed", e);
                   } finally {
                       if (depth != null) depth.close();
                   }
@@ -671,7 +687,6 @@ jobs:
                            i < accumulated.size(); i++) {
 
                           float[] p = accumulated.get(i);
-
                           JSONObject item = new JSONObject();
 
                           try {
@@ -680,16 +695,31 @@ jobs:
                               item.put("z", p[2]);
                               item.put("depth_mm", (int)p[3]);
                               points.put(item);
-                          } catch (Exception ignored) {}
+
+                          } catch (JSONException e) {
+                              android.util.Log.e(
+                                  "RoomScanner", "Point encoding failed", e);
+                          }
                       }
                   }
 
+                  // FIX: Catch checked JSON exceptions for corner arrays.
                   synchronized (cornerReferences) {
-                      for (float[] c : cornerReferences) {
-                          JSONArray a = new JSONArray();
+                      try {
+                          for (float[] c : cornerReferences) {
+                              JSONArray a = new JSONArray();
 
-                          for (float v : c) a.put(v);
-                          corners.put(a);
+                              for (float v : c) {
+                                  a.put((double)v);
+                              }
+
+                              corners.put(a);
+                          }
+                      } catch (JSONException e) {
+                          android.util.Log.e(
+                              "RoomScanner",
+                              "Corner encoding failed",
+                              e);
                       }
                   }
 
@@ -698,8 +728,10 @@ jobs:
 
                   if (host.isEmpty()) {
                       sending.set(false);
+
                       runOnUiThread(() ->
                           status.setText("Enter your Raspberry Pi IP."));
+
                       return;
                   }
 
@@ -875,8 +907,7 @@ jobs:
 
                       GLES20.glUseProgram(program);
 
-                      GLES20.glActiveTexture(
-                          GLES20.GL_TEXTURE0);
+                      GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
 
                       GLES20.glBindTexture(
                           GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
@@ -912,8 +943,7 @@ jobs:
 
                   FloatBuffer buffer(float[] values) {
                       ByteBuffer bb =
-                          ByteBuffer.allocateDirect(
-                              values.length * 4);
+                          ByteBuffer.allocateDirect(values.length * 4);
 
                       bb.order(ByteOrder.nativeOrder());
 
