@@ -1,5 +1,5 @@
 
-name: Build RoomScanner APK
+name: Build RoomScanner Phone APK
 
 on:
   workflow_dispatch:
@@ -18,42 +18,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Java
-        uses: actions/setup-java@v5
+      - name: Install Java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Install Android SDK
-        shell: bash
-        run: |
-          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          SDKMANAGER="$(find "$SDK_ROOT" -type f -name sdkmanager | head -n 1)"
-
-          if [ -z "$SDKMANAGER" ]; then
-            echo "Android SDK manager not found"
-            exit 1
-          fi
-
-          yes | "$SDKMANAGER" --licenses || true
-
-          "$SDKMANAGER" \
-            "platform-tools" \
-            "platforms;android-35" \
-            "build-tools;35.0.0"
-
-          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
-
-      - name: Set up Gradle
+      - name: Install Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Create Android project
+      - name: Generate Android project
         shell: bash
         run: |
-          mkdir -p app/src/main/java/com/roomscanner/app
-          mkdir -p app/src/main/res/values
+          mkdir -p app/src/main/java/com/roomscanner/phone
 
           cat > settings.gradle <<'EOF'
           pluginManagement {
@@ -63,7 +42,6 @@ jobs:
                   gradlePluginPortal()
               }
           }
-
           dependencyResolutionManagement {
               repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
               repositories {
@@ -71,19 +49,18 @@ jobs:
                   mavenCentral()
               }
           }
-
-          rootProject.name = "RoomScanner"
-          include(":app")
+          rootProject.name = 'RoomScannerPhone'
+          include ':app'
           EOF
 
           cat > build.gradle <<'EOF'
           plugins {
-              id 'com.android.application' version '8.7.3' apply false
+              id 'com.android.application' version '8.5.2' apply false
           }
           EOF
 
           cat > gradle.properties <<'EOF'
-          org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
+          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
           android.useAndroidX=true
           EOF
 
@@ -93,15 +70,15 @@ jobs:
           }
 
           android {
-              namespace 'com.roomscanner.app'
+              namespace 'com.roomscanner.phone'
               compileSdk 35
 
               defaultConfig {
-                  applicationId 'com.roomscanner.app'
+                  applicationId 'com.roomscanner.phone'
                   minSdk 24
                   targetSdk 35
-                  versionCode 3
-                  versionName '3.0'
+                  versionCode 1
+                  versionName '1.0'
               }
 
               compileOptions {
@@ -111,330 +88,690 @@ jobs:
           }
 
           dependencies {
-              implementation 'com.google.ar:core:1.46.0'
+              implementation 'com.google.ar:core:1.49.0'
           }
-          EOF
-
-          cat > app/src/main/res/values/styles.xml <<'EOF'
-          <resources>
-              <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
-                  <item name="android:fontFamily">sans</item>
-                  <item name="android:colorAccent">#65F5B5</item>
-                  <item name="android:statusBarColor">#071411</item>
-                  <item name="android:navigationBarColor">#071411</item>
-                  <item name="android:windowLightStatusBar">false</item>
-              </style>
-          </resources>
           EOF
 
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-
               <uses-permission android:name="android.permission.CAMERA"/>
-              <uses-permission android:name="android.permission.INTERNET"/>
 
               <uses-feature
                   android:name="android.hardware.camera.ar"
                   android:required="false"/>
 
               <application
-                  android:theme="@style/AppTheme"
+                  android:allowBackup="false"
                   android:label="RoomScanner"
-                  android:usesCleartextTraffic="true">
+                  android:theme="@android:style/Theme.Material.NoActionBar">
+
+                  <meta-data
+                      android:name="com.google.ar.core"
+                      android:value="optional"/>
 
                   <activity
                       android:name=".MainActivity"
                       android:screenOrientation="portrait"
+                      android:configChanges="orientation|screenSize|screenLayout"
                       android:exported="true">
 
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN"/>
                           <category android:name="android.intent.category.LAUNCHER"/>
                       </intent-filter>
-
                   </activity>
               </application>
           </manifest>
           EOF
 
-          cat > app/src/main/java/com/roomscanner/app/MainActivity.java <<'EOF'
-          package com.roomscanner.app;
+          cat > app/src/main/java/com/roomscanner/phone/MainActivity.java <<'EOF'
+          package com.roomscanner.phone;
 
           import android.Manifest;
           import android.app.Activity;
+          import android.os.Bundle;
+          import android.os.Build;
+          import android.content.ContentValues;
           import android.content.pm.PackageManager;
           import android.graphics.Color;
+          import android.net.Uri;
+          import android.opengl.GLSurfaceView;
           import android.opengl.GLES11Ext;
           import android.opengl.GLES20;
-          import android.opengl.GLSurfaceView;
-          import android.os.Bundle;
+          import android.provider.MediaStore;
           import android.view.Gravity;
-          import android.view.WindowManager;
-          import android.widget.Button;
-          import android.widget.EditText;
-          import android.widget.LinearLayout;
-          import android.widget.TextView;
-
-          import com.google.ar.core.ArCoreApk;
-          import com.google.ar.core.Config;
-          import com.google.ar.core.Frame;
-          import com.google.ar.core.Session;
-          import com.google.ar.core.Camera;
-          import com.google.ar.core.exceptions.CameraNotAvailableException;
-
-          import java.io.OutputStream;
-          import java.net.HttpURLConnection;
-          import java.net.URL;
-          import java.nio.ByteBuffer;
-          import java.nio.ByteOrder;
-          import java.nio.FloatBuffer;
-          import java.nio.ShortBuffer;
-          import java.util.ArrayList;
-          import java.util.List;
-          import java.util.concurrent.ExecutorService;
-          import java.util.concurrent.Executors;
-          import java.util.concurrent.atomic.AtomicBoolean;
-
+          import android.widget.*;
+          import com.google.ar.core.*;
+          import com.google.ar.core.exceptions.*;
+          import org.json.*;
+          import java.io.*;
+          import java.nio.*;
+          import java.util.*;
+          import java.text.SimpleDateFormat;
           import javax.microedition.khronos.egl.EGLConfig;
           import javax.microedition.khronos.opengles.GL10;
-
-          import org.json.JSONArray;
-          import org.json.JSONObject;
-          import org.json.JSONException;
 
           public class MainActivity extends Activity
                   implements GLSurfaceView.Renderer {
 
+              private static final int CAMERA_PERMISSION = 40;
+
               private GLSurfaceView glView;
+              private TextView status, counter;
+              private Button start, pause, corner, save;
+
               private Session session;
-              private CameraRenderer renderer;
-
-              private EditText ipField;
-              private TextView status;
-              private TextView stats;
-
+              private boolean installRequested = false;
+              private volatile boolean ready = false;
               private volatile boolean scanning = false;
-              private volatile boolean captureOnce = false;
-              private volatile boolean cornerOnce = false;
-              private volatile boolean ceilingMode = false;
+              private volatile boolean paused = false;
 
-              private final AtomicBoolean sending =
-                      new AtomicBoolean(false);
+              private int cameraTexture;
+              private int program;
+              private FloatBuffer positions, texCoords;
 
-              private final ExecutorService network =
-                      Executors.newSingleThreadExecutor();
+              private final Object lock = new Object();
 
-              private final List<float[]> accumulated =
+              private final LinkedHashMap<String,float[]> points =
+                      new LinkedHashMap<>();
+
+              private final ArrayList<float[]> corners =
                       new ArrayList<>();
 
-              private final List<float[]> cornerReferences =
-                      new ArrayList<>();
-
-              private long lastSend = 0;
-              private long frameCount = 0;
-              private int totalPoints = 0;
-
-              private static final int GREEN =
-                      Color.rgb(90, 255, 180);
-
-              private static final int BG =
-                      Color.rgb(7, 20, 17);
-
-              private int dp(float value) {
-                  return (int)(value *
-                      getResources().getDisplayMetrics().density);
-              }
+              private int frames = 0;
+              private long lastUpdate = 0;
 
               @Override
               public void onCreate(Bundle state) {
                   super.onCreate(state);
 
-                  getWindow().addFlags(
-                      WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  getWindow().setStatusBarColor(0xFF051113);
+                  getWindow().setNavigationBarColor(0xFF051113);
 
-                  LinearLayout root = new LinearLayout(this);
-                  root.setOrientation(LinearLayout.VERTICAL);
-                  root.setBackgroundColor(BG);
-                  root.setPadding(dp(8), dp(8), dp(8), dp(8));
+                  buildUI();
 
-                  TextView heading = new TextView(this);
-                  heading.setText("ROOMSCANNER // AR DEPTH");
-                  heading.setTextColor(GREEN);
-                  heading.setTextSize(19);
-                  heading.setGravity(Gravity.CENTER_VERTICAL);
-                  root.addView(heading);
+                  if (checkSelfPermission(Manifest.permission.CAMERA)
+                          != PackageManager.PERMISSION_GRANTED) {
+                      requestPermissions(
+                          new String[]{Manifest.permission.CAMERA},
+                          CAMERA_PERMISSION
+                      );
+                  }
+              }
 
-                  ipField = new EditText(this);
-                  ipField.setSingleLine(true);
-                  ipField.setTextColor(Color.WHITE);
-                  ipField.setHintTextColor(Color.GRAY);
-                  ipField.setHint("Raspberry Pi IP address");
-                  ipField.setText(
-                      getPreferences(0).getString("pi", ""));
-                  ipField.setTextSize(14);
-                  root.addView(ipField);
-
-                  status = new TextView(this);
-                  status.setTextColor(GREEN);
-                  status.setText("Waiting for camera permission...");
-                  status.setTextSize(12);
-                  root.addView(status);
+              private void buildUI() {
+                  FrameLayout root = new FrameLayout(this);
 
                   glView = new GLSurfaceView(this);
                   glView.setEGLContextClientVersion(2);
-                  renderer = new CameraRenderer();
                   glView.setRenderer(this);
                   glView.setRenderMode(
-                      GLSurfaceView.RENDERMODE_CONTINUOUSLY);
+                      GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                  );
 
-                  LinearLayout.LayoutParams cameraParams =
-                      new LinearLayout.LayoutParams(
-                          LinearLayout.LayoutParams.MATCH_PARENT,
-                          0, 1f);
+                  root.addView(glView,
+                      new FrameLayout.LayoutParams(-1,-1));
 
-                  cameraParams.setMargins(0, dp(5), 0, dp(5));
-                  root.addView(glView, cameraParams);
+                  LinearLayout panel = new LinearLayout(this);
+                  panel.setOrientation(LinearLayout.VERTICAL);
+                  panel.setPadding(12,10,12,10);
+                  panel.setBackgroundColor(0xE9081719);
 
-                  stats = new TextView(this);
-                  stats.setTextColor(Color.WHITE);
-                  stats.setTextSize(12);
-                  stats.setText(
-                      "Points: 0   Corners: 0   Frames: 0");
-                  root.addView(stats);
+                  FrameLayout.LayoutParams pp =
+                      new FrameLayout.LayoutParams(
+                          -1,-2,Gravity.BOTTOM
+                      );
 
-                  LinearLayout row1 = new LinearLayout(this);
-                  row1.setOrientation(LinearLayout.HORIZONTAL);
+                  root.addView(panel,pp);
 
-                  addButton(row1, "START", v -> startScan());
-                  addButton(row1, "PAUSE", v -> pauseScan());
-                  addButton(row1, "CAPTURE",
-                      v -> captureOnce = true);
-                  root.addView(row1);
+                  TextView title = new TextView(this);
+                  title.setText("ROOMSCANNER");
+                  title.setTextColor(0xFF7FFFD4);
+                  title.setTextSize(18);
+                  title.setGravity(Gravity.CENTER);
+                  panel.addView(title);
 
-                  LinearLayout row2 = new LinearLayout(this);
-                  row2.setOrientation(LinearLayout.HORIZONTAL);
+                  status = new TextView(this);
+                  status.setText("Starting AR camera...");
+                  status.setTextColor(Color.WHITE);
+                  status.setTextSize(13);
+                  panel.addView(status);
 
-                  addButton(row2, "CORNER LOCK",
-                      v -> cornerOnce = true);
-                  addButton(row2, "CEILING",
-                      v -> ceilingMode = !ceilingMode);
-                  addButton(row2, "STOP + SEND",
-                      v -> stopScan());
-                  root.addView(row2);
+                  counter = new TextView(this);
+                  counter.setText("0 points | 0 corners");
+                  counter.setTextColor(0xFFB7D7D0);
+                  panel.addView(counter);
+
+                  LinearLayout r1 = new LinearLayout(this);
+
+                  start = button("START SCAN",0xFF176B52);
+                  pause = button("PAUSE",0xFF24566C);
+
+                  r1.addView(start,new LinearLayout.LayoutParams(0,50,1));
+                  r1.addView(pause,new LinearLayout.LayoutParams(0,50,1));
+                  panel.addView(r1);
+
+                  LinearLayout r2 = new LinearLayout(this);
+
+                  corner = button("CAPTURE CORNER",0xFF5B5425);
+                  save = button("STOP & SAVE",0xFF783B32);
+
+                  r2.addView(corner,new LinearLayout.LayoutParams(0,50,1));
+                  r2.addView(save,new LinearLayout.LayoutParams(0,50,1));
+                  panel.addView(r2);
+
+                  start.setOnClickListener(v -> startScan());
+                  pause.setOnClickListener(v -> togglePause());
+                  corner.setOnClickListener(v -> captureCorner());
+                  save.setOnClickListener(v -> stopScan());
+
+                  pause.setEnabled(false);
+                  corner.setEnabled(false);
+                  save.setEnabled(false);
 
                   setContentView(root);
-
-                  if (checkSelfPermission(Manifest.permission.CAMERA)
-                      != PackageManager.PERMISSION_GRANTED) {
-
-                      requestPermissions(
-                          new String[]{Manifest.permission.CAMERA}, 10);
-
-                  } else {
-                      initializeAR();
-                  }
               }
 
-              private void addButton(
-                  LinearLayout row,
-                  String label,
-                  android.view.View.OnClickListener listener) {
+              private Button button(String text,int color) {
+                  Button b = new Button(this);
+                  b.setText(text);
+                  b.setTextSize(10);
+                  b.setTextColor(Color.WHITE);
+                  b.setBackgroundTintList(
+                      android.content.res.ColorStateList.valueOf(color)
+                  );
+                  return b;
+              }
 
-                  Button button = new Button(this);
-                  button.setText(label);
-                  button.setTextSize(10);
-                  button.setTextColor(GREEN);
-                  button.setOnClickListener(listener);
-
-                  row.addView(button,
-                      new LinearLayout.LayoutParams(0, dp(48), 1f));
+              private void message(String text) {
+                  runOnUiThread(() -> status.setText(text));
               }
 
               private void startScan() {
+                  if (!ready || session == null) {
+                      message("ARCore is not ready.");
+                      return;
+                  }
+
+                  synchronized(lock) {
+                      points.clear();
+                      corners.clear();
+                  }
+
+                  frames = 0;
                   scanning = true;
+                  paused = false;
 
-                  getPreferences(0).edit()
-                      .putString("pi",
-                          ipField.getText().toString().trim())
-                      .apply();
+                  start.setEnabled(false);
+                  pause.setEnabled(true);
+                  corner.setEnabled(true);
+                  save.setEnabled(true);
 
-                  status.setText(
-                      "SCANNING - move slowly and overlap each pass");
+                  message("Scanning. Move slowly and overlap passes.");
+                  updateCounter();
               }
 
-              private void pauseScan() {
-                  scanning = false;
-                  status.setText("PAUSED - scan retained");
+              private void togglePause() {
+                  if (!scanning) return;
+
+                  paused = !paused;
+                  pause.setText(paused ? "RESUME" : "PAUSE");
+
+                  message(paused ? "Scan paused." : "Scanning...");
               }
+
+              private void captureCorner() {
+                  float[] position = latestCameraPosition;
+
+                  if (!scanning || position == null) return;
+
+                  synchronized(lock) {
+                      corners.add(position.clone());
+                  }
+
+                  message("Corner reference captured.");
+                  updateCounter();
+              }
+
+              private volatile float[] latestCameraPosition = null;
 
               private void stopScan() {
+                  if (!scanning) return;
+
                   scanning = false;
-                  sendAccumulated(true);
-                  status.setText("STOPPED - sending final scan");
+                  paused = false;
+
+                  start.setEnabled(true);
+                  pause.setEnabled(false);
+                  corner.setEnabled(false);
+                  save.setEnabled(false);
+
+                  message("Saving scan...");
+
+                  new Thread(() -> {
+                      try {
+                          String path = saveScan();
+
+                          runOnUiThread(() -> {
+                              message("Saved: " + path);
+                              Toast.makeText(
+                                  this,
+                                  "Room scan saved",
+                                  Toast.LENGTH_LONG
+                              ).show();
+                          });
+
+                      } catch(Exception e) {
+                          message("Save error: " + e.getMessage());
+                      }
+                  }).start();
               }
 
-              @Override
-              public void onRequestPermissionsResult(
-                  int requestCode,
-                  String[] permissions,
-                  int[] results) {
+              private String saveScan() throws Exception {
+                  JSONArray array = new JSONArray();
+                  JSONArray cornerArray = new JSONArray();
 
-                  super.onRequestPermissionsResult(
-                      requestCode, permissions, results);
+                  synchronized(lock) {
+                      for(float[] p : points.values()) {
+                          array.put(new JSONArray()
+                              .put(p[0]).put(p[1]).put(p[2]));
+                      }
 
-                  if (requestCode == 10 &&
-                      results.length > 0 &&
-                      results[0] == PackageManager.PERMISSION_GRANTED) {
+                      for(float[] p : corners) {
+                          cornerArray.put(new JSONArray()
+                              .put(p[0]).put(p[1]).put(p[2]));
+                      }
+                  }
 
-                      initializeAR();
+                  JSONObject data = new JSONObject();
+                  data.put("format","RoomScannerPointCloud");
+                  data.put("version",1);
+                  data.put("createdUtc",System.currentTimeMillis());
+                  data.put("coordinateSystem","ARCore metres");
+                  data.put("voxelSizeMetres",0.03);
+                  data.put("points",array);
+                  data.put("cornerReferences",cornerArray);
+                  data.put("framesSampled",frames);
 
-                  } else {
-                      status.setText("Camera permission is required.");
+                  String filename = "RoomScan_" +
+                      new SimpleDateFormat(
+                          "yyyyMMdd_HHmmss",
+                          Locale.US
+                      ).format(new Date()) + ".json";
+
+                  byte[] bytes = data.toString(2).getBytes("UTF-8");
+
+                  if (Build.VERSION.SDK_INT >= 29) {
+                      ContentValues values = new ContentValues();
+                      values.put(MediaStore.Downloads.DISPLAY_NAME,filename);
+                      values.put(MediaStore.Downloads.MIME_TYPE,"application/json");
+                      values.put(MediaStore.Downloads.RELATIVE_PATH,
+                          "Download/RoomScanner");
+
+                      Uri uri = getContentResolver().insert(
+                          MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                          values
+                      );
+
+                      if (uri == null) {
+                          throw new IOException("Could not create scan file.");
+                      }
+
+                      try(OutputStream out =
+                          getContentResolver().openOutputStream(uri)) {
+                          if (out == null) {
+                              throw new IOException("Could not open scan file.");
+                          }
+                          out.write(bytes);
+                      }
+
+                      return "Downloads/RoomScanner/" + filename;
+                  }
+
+                  File dir = new File(getExternalFilesDir(null),"Scans");
+                  if (!dir.exists() && !dir.mkdirs()) {
+                      throw new IOException("Could not create scan folder.");
+                  }
+
+                  File file = new File(dir,filename);
+
+                  try(FileOutputStream out = new FileOutputStream(file)) {
+                      out.write(bytes);
+                  }
+
+                  return file.getAbsolutePath();
+              }
+
+              private void collectDepth(Frame frame) {
+                  if (!scanning || paused) return;
+
+                  android.media.Image depth = null;
+
+                  try {
+                      depth = frame.acquireDepthImage16Bits();
+
+                      CameraIntrinsics intrinsics =
+                          frame.getCamera().getImageIntrinsics();
+
+                      float[] focal = intrinsics.getFocalLength();
+                      float[] principal = intrinsics.getPrincipalPoint();
+
+                      int width = depth.getWidth();
+                      int height = depth.getHeight();
+
+                      android.media.Image.Plane plane =
+                          depth.getPlanes()[0];
+
+                      ByteBuffer buffer = plane.getBuffer()
+                          .order(ByteOrder.LITTLE_ENDIAN);
+
+                      int rowStride = plane.getRowStride();
+                      int pixelStride = plane.getPixelStride();
+
+                      int step = Math.max(
+                          3,Math.max(width/100,height/75)
+                      );
+
+                      Pose pose = frame.getCamera().getPose();
+
+                      synchronized(lock) {
+                          for(int y=step/2;y<height;y+=step) {
+                              for(int x=step/2;x<width;x+=step) {
+
+                                  int index =
+                                      y*rowStride+x*pixelStride;
+
+                                  if(index+1>=buffer.limit()) continue;
+
+                                  int mm = buffer.getShort(index)&0xffff;
+
+                                  if(mm<250 || mm>6500) continue;
+
+                                  float d = mm/1000f;
+
+                                  float cx =
+                                      (x-principal[0])/focal[0]*d;
+
+                                  float cy =
+                                      -(y-principal[1])/focal[1]*d;
+
+                                  float[] world = pose.transformPoint(
+                                      new float[]{cx,cy,-d}
+                                  );
+
+                                  int vx = Math.round(world[0]/0.03f);
+                                  int vy = Math.round(world[1]/0.03f);
+                                  int vz = Math.round(world[2]/0.03f);
+
+                                  String key = vx+":"+vy+":"+vz;
+
+                                  if(!points.containsKey(key)) {
+                                      points.put(key,world);
+                                  }
+                              }
+                          }
+                      }
+
+                      frames++;
+
+                      long now = System.currentTimeMillis();
+
+                      if(now-lastUpdate>500) {
+                          lastUpdate=now;
+                          updateCounter();
+                      }
+
+                  } catch(NotYetAvailableException ignored) {
+                  } catch(Exception e) {
+                      message("Depth error: "+e.getMessage());
+                  } finally {
+                      if(depth!=null) depth.close();
                   }
               }
 
-              private void initializeAR() {
+              private void updateCounter() {
+                  int p,c;
+
+                  synchronized(lock) {
+                      p=points.size();
+                      c=corners.size();
+                  }
+
+                  runOnUiThread(() ->
+                      counter.setText(
+                          String.format(
+                              Locale.US,
+                              "%,d points | %d corners",
+                              p,c
+                          )
+                      )
+                  );
+              }
+
+              @Override
+              public void onSurfaceCreated(GL10 gl,EGLConfig config) {
+                  int[] names = new int[1];
+                  GLES20.glGenTextures(1,names,0);
+                  cameraTexture=names[0];
+
+                  GLES20.glBindTexture(
+                      GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+                      cameraTexture
+                  );
+
+                  GLES20.glTexParameteri(
+                      GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+                      GLES20.GL_TEXTURE_MIN_FILTER,
+                      GLES20.GL_LINEAR
+                  );
+
+                  GLES20.glTexParameteri(
+                      GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+                      GLES20.GL_TEXTURE_MAG_FILTER,
+                      GLES20.GL_LINEAR
+                  );
+
+                  String vertex =
+                      "attribute vec2 aPosition;" +
+                      "attribute vec2 aTexCoord;" +
+                      "varying vec2 vTexCoord;" +
+                      "void main(){gl_Position=vec4(aPosition,0.,1.);" +
+                      "vTexCoord=aTexCoord;}";
+
+                  String fragment =
+                      "#extension GL_OES_EGL_image_external : require\n" +
+                      "precision mediump float;" +
+                      "uniform samplerExternalOES sTexture;" +
+                      "varying vec2 vTexCoord;" +
+                      "void main(){gl_FragColor=texture2D(sTexture,vTexCoord);}";
+
+                  program=createProgram(vertex,fragment);
+
+                  positions=buffer(new float[]{
+                      -1,-1,1,-1,-1,1,1,1
+                  });
+
+                  texCoords=buffer(new float[]{
+                      0,1,1,1,0,0,1,0
+                  });
+              }
+
+              @Override
+              public void onSurfaceChanged(GL10 gl,int w,int h) {
+                  GLES20.glViewport(0,0,w,h);
+              }
+
+              @Override
+              public void onDrawFrame(GL10 gl) {
+                  GLES20.glClearColor(0,0,0,1);
+                  GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+
+                  if(!ready || session==null) return;
+
+                  try {
+                      session.setCameraTextureName(cameraTexture);
+                      Frame frame=session.update();
+
+                      float[] translation =
+                          frame.getCamera().getPose().getTranslation();
+
+                      latestCameraPosition=translation.clone();
+
+                      FloatBuffer input=buffer(new float[]{
+                          0,1,1,1,0,0,1,0
+                      });
+
+                      FloatBuffer output=buffer(new float[8]);
+
+                      frame.transformDisplayUvCoords(input,output);
+
+                      output.position(0);
+                      float[] uv=new float[8];
+                      output.get(uv);
+                      texCoords=buffer(uv);
+
+                      drawCamera();
+
+                      if(scanning && !paused) {
+                          collectDepth(frame);
+                      }
+
+                  } catch(CameraNotAvailableException e) {
+                      message("Camera unavailable: "+e.getMessage());
+                  } catch(Exception e) {
+                      message("AR error: "+e.getMessage());
+                  }
+              }
+
+              private void drawCamera() {
+                  GLES20.glUseProgram(program);
+
+                  int p=GLES20.glGetAttribLocation(program,"aPosition");
+                  int t=GLES20.glGetAttribLocation(program,"aTexCoord");
+
+                  positions.position(0);
+                  GLES20.glEnableVertexAttribArray(p);
+                  GLES20.glVertexAttribPointer(
+                      p,2,GLES20.GL_FLOAT,false,0,positions
+                  );
+
+                  texCoords.position(0);
+                  GLES20.glEnableVertexAttribArray(t);
+                  GLES20.glVertexAttribPointer(
+                      t,2,GLES20.GL_FLOAT,false,0,texCoords
+                  );
+
+                  GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+                  GLES20.glBindTexture(
+                      GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+                      cameraTexture
+                  );
+
+                  GLES20.glUniform1i(
+                      GLES20.glGetUniformLocation(program,"sTexture"),0
+                  );
+
+                  GLES20.glDrawArrays(
+                      GLES20.GL_TRIANGLE_STRIP,0,4
+                  );
+
+                  GLES20.glDisableVertexAttribArray(p);
+                  GLES20.glDisableVertexAttribArray(t);
+              }
+
+              private FloatBuffer buffer(float[] data) {
+                  FloatBuffer b=ByteBuffer
+                      .allocateDirect(data.length*4)
+                      .order(ByteOrder.nativeOrder())
+                      .asFloatBuffer();
+
+                  b.put(data).position(0);
+                  return b;
+              }
+
+              private int compile(int type,String source) {
+                  int shader=GLES20.glCreateShader(type);
+                  GLES20.glShaderSource(shader,source);
+                  GLES20.glCompileShader(shader);
+
+                  int[] result=new int[1];
+                  GLES20.glGetShaderiv(
+                      shader,GLES20.GL_COMPILE_STATUS,result,0
+                  );
+
+                  if(result[0]==0) {
+                      throw new RuntimeException(
+                          GLES20.glGetShaderInfoLog(shader)
+                      );
+                  }
+
+                  return shader;
+              }
+
+              private int createProgram(String vertex,String fragment) {
+                  int v=compile(GLES20.GL_VERTEX_SHADER,vertex);
+                  int f=compile(GLES20.GL_FRAGMENT_SHADER,fragment);
+
+                  int p=GLES20.glCreateProgram();
+                  GLES20.glAttachShader(p,v);
+                  GLES20.glAttachShader(p,f);
+                  GLES20.glLinkProgram(p);
+
+                  int[] result=new int[1];
+                  GLES20.glGetProgramiv(
+                      p,GLES20.GL_LINK_STATUS,result,0
+                  );
+
+                  if(result[0]==0) {
+                      throw new RuntimeException(
+                          GLES20.glGetProgramInfoLog(p)
+                      );
+                  }
+
+                  return p;
+              }
+
+              private void createSession() {
+                  if(checkSelfPermission(Manifest.permission.CAMERA)
+                      !=PackageManager.PERMISSION_GRANTED) return;
+
                   try {
                       ArCoreApk.InstallStatus install =
                           ArCoreApk.getInstance().requestInstall(
-                              this, true);
+                              this,!installRequested
+                          );
 
-                      if (install ==
-                          ArCoreApk.InstallStatus.INSTALL_REQUESTED) {
-
-                          status.setText(
-                              "Install Google Play Services for AR, then reopen.");
+                      if(install==ArCoreApk.InstallStatus.INSTALL_REQUESTED) {
+                          installRequested=true;
                           return;
                       }
 
-                      session = new Session(this);
+                      if(session==null) {
+                          session=new Session(this);
 
-                      Config config = new Config(session);
+                          Config config=session.getConfig();
+                          config.setDepthMode(Config.DepthMode.AUTOMATIC);
+                          config.setPlaneFindingMode(
+                              Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL
+                          );
 
-                      if (!session.isDepthModeSupported(
-                          Config.DepthMode.AUTOMATIC)) {
-
-                          status.setText(
-                              "ARCore depth is not supported on this device.");
-
-                          session.close();
-                          session = null;
-                          return;
+                          session.configure(config);
                       }
 
-                      config.setDepthMode(
-                          Config.DepthMode.AUTOMATIC);
+                      session.resume();
+                      ready=true;
+                      message("Camera ready. Start your scan.");
 
-                      config.setPlaneFindingMode(
-                          Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL);
-
-                      session.configure(config);
-
-                      status.setText(
-                          "ARCore ready - point camera at the room");
-
-                  } catch (Exception e) {
-                      status.setText("ARCore error: " + e.getMessage());
+                  } catch(UnavailableArcoreNotInstalledException e) {
+                      message("Install Google Play Services for AR.");
+                  } catch(UnavailableApkTooOldException e) {
+                      message("Update Google Play Services for AR.");
+                  } catch(UnavailableSdkTooOldException e) {
+                      message("ARCore SDK needs an update.");
+                  } catch(UnavailableDeviceNotCompatibleException e) {
+                      message("This device is not ARCore compatible.");
+                  } catch(Exception e) {
+                      message("AR startup failed: "+e.getMessage());
                   }
               }
 
@@ -442,525 +779,50 @@ jobs:
               protected void onResume() {
                   super.onResume();
 
-                  if (glView != null) glView.onResume();
+                  if(glView!=null) glView.onResume();
 
-                  try {
-                      if (session != null) session.resume();
-                  } catch (CameraNotAvailableException e) {
-                      status.setText(
-                          "Camera unavailable. Close other camera apps.");
+                  if(checkSelfPermission(Manifest.permission.CAMERA)
+                      ==PackageManager.PERMISSION_GRANTED) {
+                      createSession();
                   }
               }
 
               @Override
               protected void onPause() {
-                  super.onPause();
+                  ready=false;
 
-                  if (session != null) session.pause();
-                  if (glView != null) glView.onPause();
+                  if(session!=null) session.pause();
+                  if(glView!=null) glView.onPause();
+
+                  super.onPause();
               }
 
               @Override
               protected void onDestroy() {
+                  if(session!=null) {
+                      session.close();
+                      session=null;
+                  }
+
                   super.onDestroy();
-
-                  if (session != null) session.close();
-                  network.shutdown();
               }
 
               @Override
-              public void onSurfaceCreated(GL10 gl, EGLConfig config) {
-                  GLES20.glClearColor(0f, 0f, 0f, 1f);
-                  renderer.create();
-              }
-
-              @Override
-              public void onSurfaceChanged(
-                  GL10 gl, int width, int height) {
-
-                  GLES20.glViewport(0, 0, width, height);
-              }
-
-              @Override
-              public void onDrawFrame(GL10 gl) {
-                  GLES20.glClear(
-                      GLES20.GL_COLOR_BUFFER_BIT |
-                      GLES20.GL_DEPTH_BUFFER_BIT);
-
-                  if (session == null) return;
-
-                  try {
-                      if (renderer.textureId > 0) {
-                          session.setCameraTextureNames(
-                              new int[]{renderer.textureId});
-                      }
-
-                      Frame frame = session.update();
-                      renderer.draw(frame);
-
-                      if (!scanning && !captureOnce && !cornerOnce) {
-                          return;
-                      }
-
-                      Camera camera = frame.getCamera();
-
-                      if (!camera.getTrackingState().name()
-                          .equals("TRACKING")) {
-                          return;
-                      }
-
-                      float[] translation =
-                          camera.getPose().getTranslation();
-
-                      float[] rotation =
-                          camera.getPose().getRotationQuaternion();
-
-                      if (cornerOnce) {
-                          cornerOnce = false;
-
-                          synchronized (cornerReferences) {
-                              cornerReferences.add(new float[]{
-                                  translation[0],
-                                  translation[1],
-                                  translation[2],
-                                  rotation[0],
-                                  rotation[1],
-                                  rotation[2],
-                                  rotation[3]
-                              });
-                          }
-
-                          runOnUiThread(() -> status.setText(
-                              "Corner reference saved: " +
-                              cornerReferences.size()));
-                      }
-
-                      if (scanning || captureOnce) {
-                          ArrayList<float[]> newPoints =
-                              collectDepth(frame, camera);
-
-                          if (!newPoints.isEmpty()) {
-                              synchronized (accumulated) {
-                                  accumulated.addAll(newPoints);
-
-                                  if (accumulated.size() > 60000) {
-                                      accumulated.subList(
-                                          0,
-                                          accumulated.size() - 60000
-                                      ).clear();
-                                  }
-                              }
-
-                              totalPoints += newPoints.size();
-                              frameCount++;
-                          }
-
-                          long now = System.currentTimeMillis();
-
-                          if (now - lastSend > 700) {
-                              lastSend = now;
-                              sendAccumulated(false);
-                          }
-                      }
-
-                      if (captureOnce) captureOnce = false;
-
-                      final int p = totalPoints;
-                      final long f = frameCount;
-                      final int c = cornerReferences.size();
-
-                      runOnUiThread(() -> stats.setText(
-                          "Points: " + p +
-                          "   Corners: " + c +
-                          "   Frames: " + f));
-
-                  } catch (Exception e) {
-                      runOnUiThread(() -> status.setText(
-                          "Tracking: " + e.getMessage()));
-                  }
-              }
-
-              private ArrayList<float[]> collectDepth(
-                  Frame frame, Camera camera) {
-
-                  ArrayList<float[]> result = new ArrayList<>();
-                  android.media.Image depth = null;
-
-                  try {
-                      depth = frame.acquireDepthImage16Bits();
-
-                      int w = depth.getWidth();
-                      int h = depth.getHeight();
-
-                      android.media.Image.Plane plane =
-                          depth.getPlanes()[0];
-
-                      ShortBuffer buffer = plane.getBuffer()
-                          .order(ByteOrder.nativeOrder())
-                          .asShortBuffer();
-
-                      int rowStride = plane.getRowStride() / 2;
-                      int pixelStride = plane.getPixelStride() / 2;
-
-                      float[] focal =
-                          camera.getImageIntrinsics().getFocalLength();
-
-                      float[] principal =
-                          camera.getImageIntrinsics().getPrincipalPoint();
-
-                      int[] dimensions =
-                          camera.getImageIntrinsics().getImageDimensions();
-
-                      float sx = (float)w /
-                          Math.max(1, dimensions[0]);
-
-                      float sy = (float)h /
-                          Math.max(1, dimensions[1]);
-
-                      float fx = focal[0] * sx;
-                      float fy = focal[1] * sy;
-                      float cx = principal[0] * sx;
-                      float cy = principal[1] * sy;
-
-                      int stride = 8;
-                      float[] cameraPoint = new float[3];
-
-                      for (int y = 0; y < h; y += stride) {
-                          for (int x = 0; x < w; x += stride) {
-
-                              int index =
-                                  y * rowStride + x * pixelStride;
-
-                              if (index >= buffer.limit()) continue;
-
-                              int mm = buffer.get(index) & 0xffff;
-
-                              if (mm < 200 || mm > 8000) continue;
-
-                              float d = mm / 1000.0f;
-
-                              cameraPoint[0] =
-                                  (x - cx) * d / fx;
-
-                              cameraPoint[1] =
-                                  -(y - cy) * d / fy;
-
-                              cameraPoint[2] = -d;
-
-                              float[] world =
-                                  camera.getPose().transformPoint(
-                                      cameraPoint);
-
-                              if (!Float.isFinite(world[0]) ||
-                                  !Float.isFinite(world[1]) ||
-                                  !Float.isFinite(world[2])) {
-                                  continue;
-                              }
-
-                              result.add(new float[]{
-                                  world[0], world[1], world[2], mm
-                              });
-                          }
-                      }
-
-                  } catch (Exception e) {
-                      android.util.Log.e(
-                          "RoomScanner", "Depth capture failed", e);
-                  } finally {
-                      if (depth != null) depth.close();
-                  }
-
-                  return result;
-              }
-
-              private void sendAccumulated(boolean finalPacket) {
-                  if (!sending.compareAndSet(false, true)) return;
-
-                  final JSONArray points = new JSONArray();
-                  final JSONArray corners = new JSONArray();
-
-                  synchronized (accumulated) {
-                      int start = Math.max(
-                          0, accumulated.size() - 12000);
-
-                      for (int i = start;
-                           i < accumulated.size(); i++) {
-
-                          float[] p = accumulated.get(i);
-                          JSONObject item = new JSONObject();
-
-                          try {
-                              item.put("x", p[0]);
-                              item.put("y", p[1]);
-                              item.put("z", p[2]);
-                              item.put("depth_mm", (int)p[3]);
-                              points.put(item);
-
-                          } catch (JSONException e) {
-                              android.util.Log.e(
-                                  "RoomScanner", "Point encoding failed", e);
-                          }
-                      }
-                  }
-
-                  // FIX: Catch checked JSON exceptions for corner arrays.
-                  synchronized (cornerReferences) {
-                      try {
-                          for (float[] c : cornerReferences) {
-                              JSONArray a = new JSONArray();
-
-                              for (float v : c) {
-                                  a.put((double)v);
-                              }
-
-                              corners.put(a);
-                          }
-                      } catch (JSONException e) {
-                          android.util.Log.e(
-                              "RoomScanner",
-                              "Corner encoding failed",
-                              e);
-                      }
-                  }
-
-                  String host =
-                      ipField.getText().toString().trim();
-
-                  if (host.isEmpty()) {
-                      sending.set(false);
-
-                      runOnUiThread(() ->
-                          status.setText("Enter your Raspberry Pi IP."));
-
-                      return;
-                  }
-
-                  network.execute(() -> {
-                      HttpURLConnection connection = null;
-
-                      try {
-                          JSONObject body = new JSONObject();
-
-                          body.put("type", "roomscanner_depth");
-                          body.put("device", "Android ARCore");
-                          body.put("scanning", scanning);
-                          body.put("final", finalPacket);
-                          body.put("point_count", points.length());
-                          body.put("points", points);
-                          body.put("corners", corners);
-                          body.put("coordinate_system",
-                              "ARCore world metres");
-                          body.put("ceiling_mode", ceilingMode);
-
-                          URL url = new URL(
-                              "http://" + host + ":8091/points");
-
-                          connection =
-                              (HttpURLConnection)url.openConnection();
-
-                          connection.setRequestMethod("POST");
-                          connection.setConnectTimeout(2500);
-                          connection.setReadTimeout(2500);
-                          connection.setDoOutput(true);
-
-                          connection.setRequestProperty(
-                              "Content-Type", "application/json");
-
-                          byte[] bytes =
-                              body.toString().getBytes("UTF-8");
-
-                          connection.setFixedLengthStreamingMode(
-                              bytes.length);
-
-                          try (OutputStream out =
-                              connection.getOutputStream()) {
-
-                              out.write(bytes);
-                              out.flush();
-                          }
-
-                          int code = connection.getResponseCode();
-
-                          runOnUiThread(() -> status.setText(
-                              "Pi transfer: HTTP " + code +
-                              " | " + points.length() + " points"));
-
-                      } catch (Exception e) {
-                          runOnUiThread(() -> status.setText(
-                              "Pi connection failed: " +
-                              e.getMessage()));
-                      } finally {
-                          if (connection != null) {
-                              connection.disconnect();
-                          }
-
-                          sending.set(false);
-                      }
-                  });
-              }
-
-              private class CameraRenderer {
-                  int textureId;
-                  int program;
-
-                  FloatBuffer vertices;
-                  FloatBuffer texCoords;
-
-                  int positionHandle;
-                  int texHandle;
-                  int samplerHandle;
-
-                  final float[] quad = {
-                      -1f, -1f,
-                       1f, -1f,
-                      -1f,  1f,
-                       1f,  1f
-                  };
-
-                  void create() {
-                      int[] ids = new int[1];
-
-                      GLES20.glGenTextures(1, ids, 0);
-                      textureId = ids[0];
-
-                      GLES20.glBindTexture(
-                          GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
-                          textureId);
-
-                      GLES20.glTexParameteri(
-                          GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
-                          GLES20.GL_TEXTURE_MIN_FILTER,
-                          GLES20.GL_LINEAR);
-
-                      GLES20.glTexParameteri(
-                          GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
-                          GLES20.GL_TEXTURE_MAG_FILTER,
-                          GLES20.GL_LINEAR);
-
-                      vertices = buffer(quad);
-
-                      texCoords = buffer(new float[]{
-                          0f, 1f,
-                          1f, 1f,
-                          0f, 0f,
-                          1f, 0f
-                      });
-
-                      String vertex =
-                          "attribute vec4 aPosition;" +
-                          "attribute vec2 aTex;" +
-                          "varying vec2 vTex;" +
-                          "void main(){" +
-                          "gl_Position=aPosition;" +
-                          "vTex=aTex;" +
-                          "}";
-
-                      String fragment =
-                          "#extension GL_OES_EGL_image_external : require\n" +
-                          "precision mediump float;" +
-                          "uniform samplerExternalOES sTexture;" +
-                          "varying vec2 vTex;" +
-                          "void main(){" +
-                          "gl_FragColor=texture2D(sTexture,vTex);" +
-                          "}";
-
-                      int vs = shader(
-                          GLES20.GL_VERTEX_SHADER, vertex);
-
-                      int fs = shader(
-                          GLES20.GL_FRAGMENT_SHADER, fragment);
-
-                      program = GLES20.glCreateProgram();
-
-                      GLES20.glAttachShader(program, vs);
-                      GLES20.glAttachShader(program, fs);
-                      GLES20.glLinkProgram(program);
-
-                      int[] linked = new int[1];
-
-                      GLES20.glGetProgramiv(
-                          program,
-                          GLES20.GL_LINK_STATUS,
-                          linked, 0);
-
-                      if (linked[0] == 0) {
-                          GLES20.glDeleteProgram(program);
-                          program = 0;
-                          return;
-                      }
-
-                      positionHandle =
-                          GLES20.glGetAttribLocation(
-                              program, "aPosition");
-
-                      texHandle =
-                          GLES20.glGetAttribLocation(
-                              program, "aTex");
-
-                      samplerHandle =
-                          GLES20.glGetUniformLocation(
-                              program, "sTexture");
-                  }
-
-                  void draw(Frame frame) {
-                      if (program == 0) return;
-
-                      GLES20.glUseProgram(program);
-
-                      GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
-
-                      GLES20.glBindTexture(
-                          GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
-                          textureId);
-
-                      GLES20.glUniform1i(samplerHandle, 0);
-
-                      vertices.position(0);
-
-                      GLES20.glEnableVertexAttribArray(
-                          positionHandle);
-
-                      GLES20.glVertexAttribPointer(
-                          positionHandle, 2,
-                          GLES20.GL_FLOAT, false, 0, vertices);
-
-                      texCoords.position(0);
-
-                      GLES20.glEnableVertexAttribArray(texHandle);
-
-                      GLES20.glVertexAttribPointer(
-                          texHandle, 2,
-                          GLES20.GL_FLOAT, false, 0, texCoords);
-
-                      GLES20.glDrawArrays(
-                          GLES20.GL_TRIANGLE_STRIP, 0, 4);
-
-                      GLES20.glDisableVertexAttribArray(
-                          positionHandle);
-
-                      GLES20.glDisableVertexAttribArray(texHandle);
-                  }
-
-                  FloatBuffer buffer(float[] values) {
-                      ByteBuffer bb =
-                          ByteBuffer.allocateDirect(values.length * 4);
-
-                      bb.order(ByteOrder.nativeOrder());
-
-                      FloatBuffer fb = bb.asFloatBuffer();
-                      fb.put(values);
-                      fb.position(0);
-
-                      return fb;
-                  }
-
-                  int shader(int type, String source) {
-                      int s = GLES20.glCreateShader(type);
-
-                      GLES20.glShaderSource(s, source);
-                      GLES20.glCompileShader(s);
-
-                      return s;
+              public void onRequestPermissionsResult(
+                  int requestCode,
+                  String[] permissions,
+                  int[] results
+              ) {
+                  super.onRequestPermissionsResult(
+                      requestCode,permissions,results
+                  );
+
+                  if(requestCode==CAMERA_PERMISSION &&
+                     results.length>0 &&
+                     results[0]==PackageManager.PERMISSION_GRANTED) {
+                      createSession();
+                  } else {
+                      message("Camera permission is required.");
                   }
               }
           }
@@ -969,14 +831,9 @@ jobs:
       - name: Build APK
         run: gradle --no-daemon assembleDebug
 
-      - name: Verify APK
-        run: |
-          test -s app/build/outputs/apk/debug/app-debug.apk
-          ls -lh app/build/outputs/apk/debug/app-debug.apk
-
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: RoomScanner-debug-apk
+          name: RoomScanner-phone-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
